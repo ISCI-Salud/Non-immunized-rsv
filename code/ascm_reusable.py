@@ -51,7 +51,7 @@ class SCMConfig:
     treated_unit: Any
     treatment_start: Any
     method: str = "ascm"                 # 'scm' or 'ascm'
-    ridge_lambda: float = 1.0            # Positive only for ASCM
+    ridge_lambda: float = 1.0            # Larger values keep ASCM weights closer to SCM
     donor_units: tuple[Any, ...] | None = None
     exclude_periods: tuple[tuple[Any, Any], ...] = ()
     feature_specs: tuple[FeatureSpec, ...] = ()
@@ -120,24 +120,59 @@ def _feature_vector(unit_data: pd.DataFrame, specs: Sequence[FeatureSpec]) -> pd
 
 
 def _outcome_panel(df: pd.DataFrame, config: SCMConfig) -> tuple[pd.DataFrame, list[Any]]:
-    panel = df.pivot(index=config.time_col, columns=config.unit_col, values=config.outcome_col)
-    if config.treated_unit not in panel.columns:
+    observed_units = pd.Index(df[config.unit_col].dropna().unique())
+    if config.treated_unit not in observed_units:
         raise ValueError(f"Treated unit {config.treated_unit!r} was not found.")
     donors = list(config.donor_units) if config.donor_units is not None else [
-        u for u in panel.columns if u != config.treated_unit
+        unit for unit in observed_units if unit != config.treated_unit
     ]
     if len(donors) == 0 or len(donors) != len(set(donors)) or config.treated_unit in donors:
         raise ValueError("Provide unique donor units excluding the treated unit.")
-    _ = panel[[config.treated_unit, *donors]]  # Validate donor names.
-    panel = panel[[config.treated_unit, *donors]]
+    missing_donors = [donor for donor in donors if donor not in observed_units]
+    if missing_donors:
+        raise ValueError(f"Requested donor units were not found: {missing_donors}.")
+
+    # Restrict to the analysed units before pivoting. Observations from an
+    # unrelated unit must not create extra dates or missing values in the panel.
+    analysis_units = [config.treated_unit, *donors]
+    analysis_data = df[df[config.unit_col].isin(analysis_units)]
+    panel = analysis_data.pivot(
+        index=config.time_col,
+        columns=config.unit_col,
+        values=config.outcome_col,
+    )[analysis_units]
+    try:
+        panel = panel.astype(float)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Outcome values must be numeric.") from error
+
     if panel.isna().any().any():
         if config.missing_outcome == "zero":
             panel = panel.fillna(0.0)
         elif config.missing_outcome == "error":
-            raise ValueError("The outcome panel has missing observations; resolve or use missing_outcome='zero'.")
+            missing = np.argwhere(panel.isna().to_numpy())
+            examples = ", ".join(
+                f"{panel.columns[column]!r} at {panel.index[row].date()}"
+                for row, column in missing[:5]
+            )
+            raise ValueError(
+                "The outcome panel has missing observations "
+                f"({examples}); resolve them or use missing_outcome='zero'."
+            )
         else:
             raise ValueError("missing_outcome must be 'error' or 'zero'.")
-    return panel.astype(float), donors
+
+    nonfinite = np.argwhere(~np.isfinite(panel.to_numpy()))
+    if nonfinite.size:
+        examples = ", ".join(
+            f"{panel.columns[column]!r} at {panel.index[row].date()}"
+            for row, column in nonfinite[:5]
+        )
+        raise ValueError(
+            "The outcome panel has non-finite values "
+            f"({examples}); replace +inf or -inf before fitting."
+        )
+    return panel, donors
 
 
 def _pre_mask(index: pd.DatetimeIndex, config: SCMConfig, treatment_start: pd.Timestamp) -> np.ndarray:
@@ -274,15 +309,25 @@ def fit_scm(data: pd.DataFrame, config: SCMConfig) -> SCMResult:
         synthetic = synthetic_scaled
     observed = panel[config.treated_unit].to_numpy()
     effect = observed - synthetic
-    series = pd.DataFrame({"time": panel.index, "observed": observed,
-                           "synthetic": synthetic, "effect": effect,
-                           "is_post": post}).reset_index(drop=True)
-    before, after = effect[pre], effect[post]
+    series = pd.DataFrame(
+        {
+            "time": panel.index,
+            "observed": observed,
+            "synthetic": synthetic,
+            "effect": effect,
+            "is_post": post,
+            "is_fit_period": fit_mask,
+        }
+    ).reset_index(drop=True)
+    before, fitting, after = effect[pre], effect[fit_mask], effect[post]
     pre_rmse = float(np.sqrt(np.mean(before ** 2)))
+    fit_rmse = float(np.sqrt(np.mean(fitting ** 2)))
     post_rmse = float(np.sqrt(np.mean(after ** 2)))
     metrics = {
+        "fit_rmse": fit_rmse,
         "pre_rmse": pre_rmse,
         "post_rmse": post_rmse,
+        "post_fit_rmse_ratio": post_rmse / fit_rmse if fit_rmse > 0 else float("nan"),
         "post_pre_rmse_ratio": post_rmse / pre_rmse if pre_rmse > 0 else float("nan"),
         "pre_mean_effect": float(np.mean(before)),
         "post_mean_effect": float(np.mean(after)),
@@ -367,21 +412,26 @@ def placebo_in_time(
 
 def placebo_pvalue(observed_statistic: float, placebo_statistics: Sequence[float],
                    alternative: str = "less", include_observed: bool = True) -> float:
-    """Calculate a one-sided randomization-style p-value.
+    """Calculate a descriptive empirical comparison against placebo statistics.
 
     'less' tests unusually negative effects; 'greater' tests positive effects.
     With include_observed=True the observed statistic contributes one comparison
     and the denominator is N_placebos + 1 (as in the source script).
     """
+    observed = np.asarray(observed_statistic, dtype=float)
+    if observed.ndim != 0 or not np.isfinite(observed.item()):
+        raise ValueError("Observed statistic must be a finite scalar.")
     values = np.asarray(placebo_statistics, dtype=float)
+    if values.ndim != 1 or values.size == 0:
+        raise ValueError("Placebo statistics must be a nonempty one-dimensional array.")
     if not np.isfinite(values).all():
-        raise ValueError("Placebo statistics must be finite.")
+        raise ValueError("Placebo statistics must contain only finite values.")
     if alternative == "less":
-        extreme = np.sum(values <= observed_statistic)
+        extreme = np.sum(values <= observed.item())
     elif alternative == "greater":
-        extreme = np.sum(values >= observed_statistic)
+        extreme = np.sum(values >= observed.item())
     elif alternative == "two-sided":
-        extreme = np.sum(np.abs(values) >= abs(observed_statistic))
+        extreme = np.sum(np.abs(values) >= abs(observed.item()))
     else:
         raise ValueError("alternative must be 'less', 'greater' or 'two-sided'.")
     return float((extreme + int(include_observed)) / (len(values) + int(include_observed)))

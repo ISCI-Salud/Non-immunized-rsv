@@ -1,6 +1,7 @@
 # Code guide
 
-The code directory has three responsibilities kept deliberately separate:
+Start with example_ascm.py to see how the data, model, and outputs fit
+together. The directory contains four files:
 
     ascm_reusable.py    Estimation and export functions
     synthetic_data.py   Construction of the simulated demonstration panel

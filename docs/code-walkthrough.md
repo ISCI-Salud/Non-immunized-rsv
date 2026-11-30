@@ -1,8 +1,7 @@
-# Code walkthrough and active analysis choices
+# Code walkthrough
 
-## The complete path
-
-The clearest reading order starts in code/example_ascm.py:
+Start with code/example_ascm.py to see how the simulated data, model, and
+outputs fit together:
 
     main
       -> generate_synthetic_panel
@@ -11,94 +10,61 @@ The clearest reading order starts in code/example_ascm.py:
       -> save_result and plot_scm
       -> placebo_in_time
 
-The main function is the only place needed to understand a specific analysis.
-It identifies the treated unit, donor units, treatment start, and estimator.
-The reusable module carries out those instructions without assuming a
-particular registry, geography, or outcome.
+## The analysis script
 
-## What each module does
+code/example_ascm.py defines a single model configuration:
 
-### code/example_ascm.py
+    method="ascm"                     Constrained augmented fit
+    ridge_lambda=1.0                  Strength of the SCM-weight penalty
+    outcome_scale="none"              Original outcome units
+    nonnegative_pre_synthetic=True    Non-negative fitted series before treatment
+    donor_units=...                   Donor pool
 
-This is the entry point for the main demonstration. parse_args selects an
-output directory. main constructs the simulated data, defines SCMConfig, fits
-the model, writes the results, and runs three in-time placebos.
+The script fits the model once at the simulated treatment date. It then uses
+three disjoint pre-treatment windows with the same 30-week horizon as the
+observed post-treatment period. The saved placebo_comparison.json describes
+the window count, horizon, p-value resolution, and descriptive interpretation.
 
-The active choices appear together in SCMConfig:
+## Simulated panel
 
-    method="ascm"                     Enables the augmented fit
-    ridge_lambda=1.0                  Sets the ridge penalty
-    outcome_scale="none"              Keeps original outcome units
-    nonnegative_pre_synthetic=True    Requires non-negative pre-treatment predictions
-    donor_units=...                   Defines the donor pool
+code/synthetic_data.py creates a weekly panel with four donors and one treated
+unit. The treated unit follows a noisy weighted donor combination before
+treatment. After treatment, intervention_effect shifts its observed outcome.
+The fixed random seed makes this panel reproducible.
 
-Changing any of these options changes the analysis and should be recorded for
-an analysis with observed data.
+## Reusable estimator
 
-### code/synthetic_data.py
+code/ascm_reusable.py contains the estimation steps.
 
-generate_synthetic_panel builds the demonstration. It first generates four
-donor series with shared seasonality, a secular trend, and noise. It then
-forms the treated unit's counterfactual as a weighted donor combination.
-Beginning at treatment_start, it applies intervention_effect to the treated
-outcome.
+1. _prepare checks columns, dates, and duplicate time-by-unit rows.
+2. _outcome_panel selects the treated unit and requested donors before
+   constructing the calendar. It rejects missing and non-finite outcomes and
+   names the affected unit and date.
+3. _matching_matrix combines pre-treatment outcomes and optional covariates.
+4. _optimize_weights fits the convex SCM weights and, when requested, the
+   constrained ridge-regularised adjustment.
+5. fit_scm returns the observed and synthetic series, effect, weights, and
+   diagnostics. is_fit_period marks the exact calibration observations.
+6. placebo_in_time refits the model at each placebo date.
+7. treatment_start_sensitivity refits the model at alternate assumed dates.
+8. save_result writes series, weights, diagnostics, and configuration.
 
-The negative effect is purely illustrative: it represents a reduction in an
-outcome and is not a study estimate. A fixed seed makes the example
-deterministic.
+## Weight calibration
 
-### code/ascm_reusable.py
+The SCM optimisation chooses non-negative weights that sum to one and minimise
+the discrepancy between the treated unit and weighted donors before treatment.
+The ASCM step uses the same sum-to-one constraint but minimises pre-treatment
+outcome error plus a penalty for departing from the SCM weights.
 
-This is the methodological module.
+In the implemented objective, the outcome-error term is divided by
+ridge_lambda. Increasing ridge_lambda therefore reduces the relative weight
+on fitting pre-treatment outcomes and keeps the augmented weights closer to
+the initial SCM weights. Decreasing it emphasises pre-treatment outcome fit
+and can move weights further from SCM, including into negative values.
 
-1. _prepare validates columns, parses dates, and rejects duplicate
-   time-by-unit rows.
-2. _outcome_panel creates the time-by-unit matrix and stops if unauthorised
-   missing outcomes are present.
-3. _matching_matrix gathers pre-treatment outcomes and optional covariates.
-4. _optimize_weights computes convex SCM weights and, for ASCM, the
-   constrained ridge adjustment.
-5. fit_scm constructs the synthetic series, effect, and diagnostics.
-6. treatment_start_sensitivity refits the full model for every supplied
-   assumed treatment start.
-7. placebo_in_time refits the model before each placebo date.
-8. save_result writes outputs and the exact configuration to JSON.
+## Treatment-date sensitivity
 
-### code/treatment_start_sensitivity.py
-
-This script applies treatment_start_sensitivity to five dates around the true
-simulated date. It writes a summary table, donor weights for each assumed
-date, and a figure of estimated effect against assumed treatment start.
-
-In a real application, replace the simulated candidate dates with a short,
-substantively justified set of plausible dates. Do not use this procedure to
-search for a preferred result.
-
-## Changes made to the code received
-
-| Area | Change | Reason |
-| --- | --- | --- |
-| Terminology and comments | Clarified that the implemented ASCM is a constrained ridge-regularised extension, not a claim of numerical equivalence with every ASCM package. | Avoid an overly broad methodological claim. |
-| Outcome scale | Set outcome_scale="none" as the default. The minmax option remains available to reproduce the source convention. | Original units are easier to inspect and interpret. |
-| Result metadata | save_result now stores SCMConfig with the weights, series, and diagnostics. | A result can be traced to its exact settings. |
-| Simulated data | Added synthetic_data.py with a fixed seed and known treatment effect. | Demonstrate the method without disclosing data or study estimates. |
-| Main script | Added a command-line output option, effect comparison, placebos, and a figure. | Provide one visible, reproducible workflow. |
-| Treatment date sensitivity | Added treatment_start_sensitivity and an executable sensitivity script. | Show directly how alternative dates recalibrate weights and change estimates. |
-| Tests | Added automated tests in tests/. | Detect changes that break constraints, exports, effect recovery, or date sensitivity. |
-| Documentation | Added README, tutorial, methods guide, code walkthrough, and a data-availability draft. | Support methodological review by readers new to the code. |
-
-## What was not changed
-
-The central calculation was retained: an initial convex SCM fit followed, for
-ASCM, by a penalised adjustment based on pre-treatment outcomes. No external
-estimation package was introduced, and the code was not altered to reproduce
-the confidential study estimates. No restricted data, identifiers, local
-paths, or jurisdiction-specific rules were added.
-
-## Recommended modification order
-
-Change the configuration before changing the optimisation code. If the
-estimator itself must change, document the equation, add a test expressing the
-expected behaviour, and retain a comparison against the current version. This
-sequence makes analytical changes visible rather than burying them in software
-changes.
+code/treatment_start_sensitivity.py runs the same configuration at a short
+set of alternate dates. It is intended to assess prespecified uncertainty
+about when an intervention could have begun. It is not a procedure for
+choosing the date that produces the preferred effect.

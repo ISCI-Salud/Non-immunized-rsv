@@ -43,9 +43,11 @@ restriction was present in the source analysis and may be sensible for
 non-negative count-like outcomes, but it is not a universal modelling
 requirement. Augmented weights can be negative.
 
-The parameter lambda controls how strongly the adjusted weights remain close
-to the convex fit. It is a design choice and should be prespecified or
-examined in sensitivity analyses.
+The pre-treatment outcome-error term is divided by lambda. A larger
+ridge_lambda therefore gives relatively more weight to remaining close to the
+convex SCM weights; a smaller value prioritises pre-treatment outcome fit and
+can move the augmented weights further from SCM. The parameter is a design
+choice and should be prespecified or examined in sensitivity analyses.
 
 This formulation is a constrained, ridge-regularised weight adjustment. It is
 related to, but is not asserted to reproduce, every estimator described as
@@ -85,9 +87,12 @@ convention is substantively intended.
 
 ## Diagnostics and falsification
 
-For every fit, the code reports pre- and post-intervention RMSE, their ratio,
-mean effects, and cumulative post-intervention effect. It also saves donor
-weights and the full configuration used for the fit.
+For every fit, the code reports fit_rmse for the observations used to
+calibrate the weights, pre_rmse for the complete pre-intervention period, and
+post_rmse. post_fit_rmse_ratio uses fit_rmse as its denominator; the separate
+post_pre_rmse_ratio uses pre_rmse. The returned series has an is_fit_period
+flag so that a reader can identify which observations enter each diagnostic.
+The code also saves donor weights and the full configuration used for the fit.
 
 In-time placebo analyses refit the model using observations before each
 placebo date and evaluate a prespecified placebo window. The resulting
@@ -95,6 +100,15 @@ distribution can be used for empirical lower-tail, upper-tail, or two-sided
 comparisons. These quantities are randomisation-style diagnostics; they are
 not model-based confidence intervals and do not by themselves resolve design
 limitations.
+
+### Excluded pre-treatment shocks
+
+A known pre-treatment disruption can be excluded from weight calibration, but
+it should remain visible in the reported full pre-intervention diagnostic. The
+test suite includes a simulated 100-unit shock to demonstrate this distinction:
+fit_rmse reflects the calibrated periods, whereas pre_rmse reveals the shock.
+An exclusion must be justified before results are examined; this feature is not
+a way to remove inconvenient observations.
 
 ## Sensitivity to treatment start
 
