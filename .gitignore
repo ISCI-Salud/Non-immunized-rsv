@@ -1,0 +1,8 @@
+.DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+results/
+LANCET_Final/
+THELANCETID-D-26-01415_R2.pdf

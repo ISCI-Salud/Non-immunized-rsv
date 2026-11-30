@@ -1,0 +1,6 @@
+# Tested environment for the simulated demonstration (Python 3.12.7)
+numpy==2.3.1
+pandas==2.3.1
+scipy==1.16.2
+matplotlib==3.10.3
+pytest==9.0.3
