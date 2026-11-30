@@ -56,11 +56,13 @@ resolution are saved in placebo_comparison.json.
 
 ## Documentation
 
-The [tutorial](docs/tutorial.md) explains the files created by a run and the
-treatment-date sensitivity analysis. The [methods notes](docs/methods.md)
-give the estimating equations, calibration diagnostics, and design
-assumptions. The [code walkthrough](docs/code-walkthrough.md) maps those
-steps to the implementation.
+Start with the [30-minute orientation](docs/project-orientation.md) for the
+full workflow and the critical code paths. The [tutorial](docs/tutorial.md)
+explains the files created by a run and the treatment-date sensitivity
+analysis. The [methods notes](docs/methods.md) give the estimating equations,
+calibration diagnostics, and design assumptions. The
+[code walkthrough](docs/code-walkthrough.md) maps those steps to the
+implementation.
 
 ## Data and licence
 
