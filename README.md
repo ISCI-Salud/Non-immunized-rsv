@@ -96,9 +96,9 @@ input validation, diagnostics, and regression cases.
 
 ## Data and licence
 
-The proposed [data-availability statement](docs/data-availability-statement.md)
-explains the absence of confidential data and must be completed with the
-archived release URL and DOI before manuscript submission.
+The [data-availability statement](docs/data-availability-statement.md)
+explains the absence of confidential data and links to this public
+repository.
 
-Code is released under the [MIT License](LICENSE). Confirm that ISCI-Health is
-the appropriate copyright holder before publication.
+Code is released under the [MIT License](LICENSE), copyright (c) 2026
+ISCI-Health.

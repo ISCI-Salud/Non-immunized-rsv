@@ -1,9 +1,9 @@
-# Draft data and code availability statement
+# Data and code availability statement
 
 The analytical implementation of the constrained augmented synthetic-control
 method and the fixed-ratio matched-cohort construction, together with fully
-simulated examples and reproducibility checks, is available at [repository
-URL; insert archived release and DOI before publication].
+simulated examples and reproducibility checks, is available at
+[https://github.com/ISCI-Salud/Non-immunized-rsv](https://github.com/ISCI-Salud/Non-immunized-rsv).
 
 The study data cannot be shared publicly because they contain confidential
 health and administrative records governed by data-protection regulations.
