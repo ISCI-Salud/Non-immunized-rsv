@@ -32,6 +32,50 @@ by an earlier case are unavailable to later cases. Case order, control order,
 and the tie-breaking seed are therefore part of the reproducible
 specification.
 
+## Discrete and continuous variables
+
+The variable role, rather than how a number happens to be stored in the CSV,
+determines the matching rule.
+
+| Role | Variables in the published specification | Matching rule |
+| --- | --- | --- |
+| Exact, discrete | Sex, region, birth month, birth year, maternal education, and rurality | A case is eligible only for controls with the identical value on every exact variable. Birth month and rurality are numbers in the input, but they are still exact discrete variables. |
+| Distance, numeric | Gestational age and ISO week of birth | Values are compared by nearest-neighbour distance, not required to be identical. |
+
+The input contract permits a numeric field to be declared exact, but this
+should be reserved for genuine discrete codes. Using a raw continuous
+measurement as an exact variable would usually create nearly empty strata and
+leave many cases unmatched.
+
+For every distance variable j, the code centres and scales the pooled
+case-control values before matching:
+
+    z_ij = (x_ij - pooled_mean_j) / pooled_SD_j
+    distance(case, control) = sqrt(sum_j [weight_j * (z_case,j - z_control,j)]^2)
+
+The published specification uses equal weights. A custom larger weight makes
+that variable matter more in the Euclidean distance; because it is inside the
+square, doubling a weight gives that coordinate four times the squared
+contribution. This is a design choice that should be specified before looking
+at outcomes.
+
+## Caliper: the acceptable distance
+
+The caliper is not learned from the data. It is the maximum allowed
+standardised Euclidean distance for each case-control pair: candidates with a
+distance greater than the declared caliper are rejected. A case is retained
+only if at least four eligible controls remain after exact matching, the
+caliper, and the no-replacement rule.
+
+PAPER_SPEC fixes the caliper at 10. In the published matching run, the
+reported maximum pairwise distance was 8.13, so this constraint did not alter
+the selected sets. In another cohort or a sensitivity analysis, a smaller
+caliper is stricter and will usually improve proximity at the cost of leaving
+more cases unmatched. Choose the threshold from a pre-specified clinical and
+methodological rationale, then report retention, pair distances, balance, and
+unmatched-case reasons. Do not choose it by searching for a preferred outcome
+effect.
+
 ## What it does not do
 
 The matching code does not estimate nirsevimab effectiveness. It produces the
@@ -58,11 +102,35 @@ writes:
     balance_before_after.png   Visual balance diagnostic
     input_schema.csv           Accepted type, range, and category values for every field
     matching_summary.json      Design, counts, and integrity checks
+    matching_report.json       Machine-readable report overview
+    matching_report.txt        Readable retention, distance, and balance summary
+    matching_variable_summary.csv  Before/after SMDs, means, and variation by variable
+    matching_category_distribution.csv  Before/after counts and proportions by discrete level
+    matching_unmatched_reasons.csv  Matching losses by recorded reason
+    matching_set_distances.csv  Within-set nearest-neighbour distance summaries
 
 The JSON records whether every set has the fixed 1:4 ratio, whether any
 control was reused, and whether an exact-matching variable differs within a
 set. The demonstration reports balance improvement, but it intentionally does
 not fit an outcome or effectiveness model.
+
+## Matching report
+
+The matching_report function provides the same diagnostics to an analysis
+script. It records how many cases were retained, why any were not retained,
+how often controls were used, the distribution of accepted distances, and the
+before/after variation for each declared covariate. Numeric variables receive
+means, standard deviations, mean differences, and absolute SMDs. Exact and
+categorical variables additionally receive counts, proportions, and absolute
+proportion differences at each level.
+
+    report = matching_report(cases, controls, result, PAPER_VARIABLES)
+    print(report.summary())
+    save_matching_report(report, "results/matching_diagnostics")
+
+The report describes covariate balance, not balance on unmeasured factors and
+not treatment effectiveness. Its 0.1 SMD count is a descriptive reference,
+not an automatic pass/fail threshold.
 
 ## Critical code paths
 
@@ -74,14 +142,16 @@ not fit an outcome or effectiveness model.
 | How are controls chosen? | _select_controls | Euclidean distance, caliper, no replacement, fixed ratio, and ties. |
 | How are matched rows stored? | _assemble_matched | Set identifier, role, set order, and distance to the case. |
 | Is balance acceptable? | balance_table | Absolute standardised mean differences before and after matching. |
+| How did the design perform? | matching_report and save_matching_report | Retention, losses, distance summaries, and variation by variable. |
 
 ## Design choices that require substantive justification
 
 The exact variables, nearest-neighbour variables, 1:4 ratio, caliper, case
 order, and treatment of missing values should be determined before outcomes
 are examined. A narrow caliper or strict exact strata can improve similarity
-but leave more cases unmatched. The unmatched_cases.csv output should therefore
-be reported and compared with matched cases in a complete analysis.
+but leave more cases unmatched. The matching report and unmatched_cases.csv
+should therefore be reported and compared with matched cases in a complete
+analysis.
 
 ## Input contract and value formats
 

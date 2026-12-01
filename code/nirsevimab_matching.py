@@ -101,11 +101,13 @@ Command line::
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import sys
 from dataclasses import dataclass, replace
-from typing import Any, Dict, Hashable, List, Mapping, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Any, Dict, Hashable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -115,10 +117,13 @@ from sklearn.preprocessing import StandardScaler
 __all__ = [
     "MatchingSpec",
     "MatchingResult",
+    "MatchingReport",
     "VariableSpec",
     "PAPER_SPEC",
     "PAPER_VARIABLES",
     "match_cases_to_controls",
+    "matching_report",
+    "save_matching_report",
     "prepare_matching_frames",
     "matching_input_guide",
     "standardised_mean_difference",
@@ -404,6 +409,68 @@ class MatchingResult:
             f"  unmatched: {len(self.unmatched_cases):,} cases",
         ]
         lines += [f"    - {reason}: {count:,}" for reason, count in reasons.items()]
+        return "\n".join(lines)
+
+
+@dataclass
+class MatchingReport:
+    """Audit-ready diagnostics for a completed matching run.
+
+    The report deliberately describes cohort construction and balance only. It
+    does not estimate an outcome effect or determine whether a design is
+    causally adequate.
+
+    Attributes
+    ----------
+    overview:
+        Counts, retention, design settings, control use and pairwise-distance
+        summaries.
+    unmatched_reasons:
+        Number and percentage of input cases not retained for each recorded
+        reason.
+    variable_summary:
+        Before/after sample summaries and absolute standardised mean
+        differences (SMDs), one row per matching covariate.
+    category_distribution:
+        Before/after counts and proportions for categorical and exact
+        discrete variables, one row per variable level.
+    set_distances:
+        Minimum, mean, median and maximum control distance within every
+        matched set.
+    """
+
+    overview: Dict[str, Any]
+    unmatched_reasons: pd.DataFrame
+    variable_summary: pd.DataFrame
+    category_distribution: pd.DataFrame
+    set_distances: pd.DataFrame
+
+    def summary(self) -> str:
+        """Return a concise human-readable version of the main diagnostics."""
+        overview = self.overview
+        lines = [
+            "Matching report",
+            (
+                f"  retained cases: {overview['matched_cases']:,}/{overview['input_cases']:,} "
+                f"({overview['case_retention']:.1%}); "
+                f"matched controls: {overview['matched_controls']:,}"
+            ),
+            (
+                f"  control use: {overview['unique_matched_controls']:,} unique controls; "
+                f"{overview['reused_control_rows']:,} reused control rows"
+            ),
+        ]
+        if overview["median_distance"] is not None:
+            lines.append(
+                f"  pair distance: median {overview['median_distance']:.3f}; "
+                f"maximum {overview['max_distance']:.3f}"
+            )
+        if overview["max_abs_smd_after"] is not None:
+            lines.append(
+                f"  balance: maximum absolute SMD {overview['max_abs_smd_after']:.3f} "
+                f"after matching ({overview['n_variables_abs_smd_after_le_0_1']}/"
+                f"{overview['n_balance_variables']} variables at or below 0.1)"
+            )
         return "\n".join(lines)
 
 
@@ -763,6 +830,295 @@ def balance_table(
         for v in variables
     ]
     return pd.DataFrame(rows)
+
+
+def matching_report(
+    before_cases: pd.DataFrame,
+    before_controls: pd.DataFrame,
+    result: MatchingResult,
+    variables: Sequence[VariableSpec],
+) -> MatchingReport:
+    """Summarise matching retention, distances and covariate change.
+
+    The variables argument supplies each field's declared role and type.
+    Identifier and group fields are intentionally excluded from balance
+    diagnostics. Numeric distance variables are summarised by mean, standard
+    deviation, and SMD. Categorical fields and variables used for exact
+    matching also receive a level-by-level count and proportion table.
+
+    The function reports what happened under a specified design; it does not
+    select a caliper, optimise the design, or make an outcome comparison.
+    """
+    _validate_variable_specs(variables)
+    balance_variables = [
+        variable
+        for variable in variables
+        if variable.role in {"distance", "exact"}
+    ]
+    missing = [
+        variable.name
+        for variable in balance_variables
+        if variable.name not in before_cases.columns or variable.name not in before_controls.columns
+    ]
+    if missing:
+        raise KeyError(f"Columns needed for the matching report are missing: {missing}")
+
+    matched_cases = result.matched.loc[result.matched["role"] == ROLE_CASE].copy()
+    matched_controls = result.matched.loc[result.matched["role"] == ROLE_CONTROL].copy()
+    variable_summary = _variable_summary(
+        before_cases,
+        before_controls,
+        matched_cases,
+        matched_controls,
+        balance_variables,
+    )
+    category_distribution = _category_distribution(
+        before_cases,
+        before_controls,
+        matched_cases,
+        matched_controls,
+        balance_variables,
+    )
+    unmatched_reasons = _unmatched_reason_table(result)
+    set_distances = _set_distance_table(result)
+
+    control_ids = matched_controls[result.id_col] if not matched_controls.empty else pd.Series(dtype=object)
+    distances = matched_controls["distance_to_case"].dropna()
+    after_smd = variable_summary["abs_smd_after"].dropna()
+    caliper = None if math.isinf(result.spec.caliper) else float(result.spec.caliper)
+    overview: Dict[str, Any] = {
+        "ratio": result.spec.ratio,
+        "with_replacement": result.spec.with_replacement,
+        "case_order": result.spec.case_order,
+        "caliper": caliper,
+        "seed": result.spec.seed,
+        "distance_variables": list(result.spec.distance_vars),
+        "exact_variables": list(result.spec.exact_vars),
+        "input_cases": result.n_cases,
+        "input_controls": result.n_controls,
+        "matched_cases": result.n_sets,
+        "matched_controls": result.n_matched_controls,
+        "unmatched_cases": int(len(result.unmatched_cases)),
+        "case_retention": float(result.n_sets / result.n_cases),
+        "control_utilisation": float(result.n_matched_controls / result.n_controls),
+        "unique_matched_controls": int(control_ids.nunique()),
+        "reused_control_rows": int(len(control_ids) - control_ids.nunique()),
+        "median_distance": _finite_or_none(distances.median()) if not distances.empty else None,
+        "max_distance": _finite_or_none(distances.max()) if not distances.empty else None,
+        "n_balance_variables": int(len(variable_summary)),
+        "n_variables_abs_smd_after_le_0_1": int((after_smd <= 0.1).sum()),
+        "max_abs_smd_before": _finite_or_none(variable_summary["abs_smd_before"].max())
+        if not variable_summary.empty
+        else None,
+        "max_abs_smd_after": _finite_or_none(after_smd.max()) if not after_smd.empty else None,
+    }
+    return MatchingReport(
+        overview=overview,
+        unmatched_reasons=unmatched_reasons,
+        variable_summary=variable_summary,
+        category_distribution=category_distribution,
+        set_distances=set_distances,
+    )
+
+
+def save_matching_report(report: MatchingReport, directory: Union[Path, str]) -> None:
+    """Write a MatchingReport as concise CSV, JSON and text files.
+
+    The destination contains no individual outcomes. It may contain
+    individual-level matched-set identifiers in matching_set_distances.csv;
+    for a public release, use pseudonymised identifiers or omit that file.
+    """
+    destination = Path(directory)
+    destination.mkdir(parents=True, exist_ok=True)
+    report.unmatched_reasons.to_csv(destination / "matching_unmatched_reasons.csv", index=False)
+    report.variable_summary.to_csv(destination / "matching_variable_summary.csv", index=False)
+    report.category_distribution.to_csv(destination / "matching_category_distribution.csv", index=False)
+    report.set_distances.to_csv(destination / "matching_set_distances.csv", index=False)
+    (destination / "matching_report.txt").write_text(report.summary() + "\n", encoding="utf-8")
+    payload = {
+        "overview": report.overview,
+        "files": {
+            "unmatched_reasons": "matching_unmatched_reasons.csv",
+            "variable_summary": "matching_variable_summary.csv",
+            "category_distribution": "matching_category_distribution.csv",
+            "set_distances": "matching_set_distances.csv",
+        },
+    }
+    with (destination / "matching_report.json").open("w", encoding="utf-8") as file:
+        json.dump(payload, file, indent=2, allow_nan=False)
+
+
+def _variable_summary(
+    before_cases: pd.DataFrame,
+    before_controls: pd.DataFrame,
+    matched_cases: pd.DataFrame,
+    matched_controls: pd.DataFrame,
+    variables: Sequence[VariableSpec],
+) -> pd.DataFrame:
+    """Return one balance row per covariate with numeric change where meaningful."""
+    rows = []
+    for variable in variables:
+        case_before, control_before = before_cases[variable.name], before_controls[variable.name]
+        case_after, control_after = matched_cases[variable.name], matched_controls[variable.name]
+        numeric = variable.kind in {"integer", "real"}
+        case_before_stats = _series_statistics(case_before) if numeric else {}
+        control_before_stats = _series_statistics(control_before) if numeric else {}
+        case_after_stats = _series_statistics(case_after) if numeric else {}
+        control_after_stats = _series_statistics(control_after) if numeric else {}
+        rows.append(
+            {
+                "variable": variable.name,
+                "role": variable.role,
+                "type": variable.kind,
+                "abs_smd_before": _absolute_smd(case_before, control_before),
+                "abs_smd_after": _absolute_smd(case_after, control_after),
+                "case_n_before": int(case_before.notna().sum()),
+                "control_n_before": int(control_before.notna().sum()),
+                "case_n_after": int(case_after.notna().sum()),
+                "control_n_after": int(control_after.notna().sum()),
+                "case_mean_before": case_before_stats.get("mean"),
+                "control_mean_before": control_before_stats.get("mean"),
+                "mean_difference_before": _difference(case_before_stats, control_before_stats),
+                "case_mean_after": case_after_stats.get("mean"),
+                "control_mean_after": control_after_stats.get("mean"),
+                "mean_difference_after": _difference(case_after_stats, control_after_stats),
+                "case_sd_before": case_before_stats.get("sd"),
+                "control_sd_before": control_before_stats.get("sd"),
+                "case_sd_after": case_after_stats.get("sd"),
+                "control_sd_after": control_after_stats.get("sd"),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _category_distribution(
+    before_cases: pd.DataFrame,
+    before_controls: pd.DataFrame,
+    matched_cases: pd.DataFrame,
+    matched_controls: pd.DataFrame,
+    variables: Sequence[VariableSpec],
+) -> pd.DataFrame:
+    """Describe category-level variation for categories and exact variables."""
+    rows = []
+    for variable in variables:
+        if variable.kind != "category" and variable.role != "exact":
+            continue
+        series = (
+            before_cases[variable.name],
+            before_controls[variable.name],
+            matched_cases[variable.name],
+            matched_controls[variable.name],
+        )
+        levels = _report_levels(series)
+        for level, label in levels:
+            counts = [_level_count(values, level) for values in series]
+            totals = [len(values) for values in series]
+            proportions = [count / total if total else math.nan for count, total in zip(counts, totals)]
+            rows.append(
+                {
+                    "variable": variable.name,
+                    "role": variable.role,
+                    "type": variable.kind,
+                    "level": label,
+                    "case_n_before": counts[0],
+                    "control_n_before": counts[1],
+                    "case_proportion_before": proportions[0],
+                    "control_proportion_before": proportions[1],
+                    "absolute_proportion_difference_before": abs(proportions[0] - proportions[1]),
+                    "case_n_after": counts[2],
+                    "control_n_after": counts[3],
+                    "case_proportion_after": proportions[2],
+                    "control_proportion_after": proportions[3],
+                    "absolute_proportion_difference_after": abs(proportions[2] - proportions[3]),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _unmatched_reason_table(result: MatchingResult) -> pd.DataFrame:
+    """Count unmatched cases by reason, including their share of input cases."""
+    columns = ["reason", "n_cases", "percent_of_input_cases"]
+    if result.unmatched_cases.empty:
+        return pd.DataFrame(columns=columns)
+    counts = result.unmatched_cases["reason"].value_counts().rename_axis("reason").reset_index(name="n_cases")
+    counts["percent_of_input_cases"] = counts["n_cases"] / result.n_cases
+    return counts[columns]
+
+
+def _set_distance_table(result: MatchingResult) -> pd.DataFrame:
+    """Summarise control-to-case distances within each matched set."""
+    columns = [
+        "set_id",
+        "n_controls",
+        "min_distance",
+        "mean_distance",
+        "median_distance",
+        "max_distance",
+    ]
+    controls = result.matched.loc[result.matched["role"] == ROLE_CONTROL]
+    if controls.empty:
+        return pd.DataFrame(columns=columns)
+    return (
+        controls.groupby("set_id", sort=False)["distance_to_case"]
+        .agg(
+            n_controls="size",
+            min_distance="min",
+            mean_distance="mean",
+            median_distance="median",
+            max_distance="max",
+        )
+        .reset_index()[columns]
+    )
+
+
+def _absolute_smd(cases: pd.Series, controls: pd.Series) -> float:
+    """Return an absolute SMD, or NaN when no matched comparison exists."""
+    if cases.empty or controls.empty:
+        return math.nan
+    return abs(standardised_mean_difference(cases, controls))
+
+
+def _series_statistics(series: pd.Series) -> Dict[str, Optional[float]]:
+    """Return finite numeric sample size, mean and sample standard deviation."""
+    values = pd.to_numeric(series, errors="coerce").dropna()
+    if values.empty:
+        return {"mean": None, "sd": None}
+    return {
+        "mean": float(values.mean()),
+        "sd": float(values.std(ddof=1)) if len(values) > 1 else 0.0,
+    }
+
+
+def _difference(left: Mapping[str, Optional[float]], right: Mapping[str, Optional[float]]) -> Optional[float]:
+    """Subtract two optional numeric means."""
+    if left.get("mean") is None or right.get("mean") is None:
+        return None
+    return float(left["mean"] - right["mean"])
+
+
+def _finite_or_none(value: Any) -> Optional[float]:
+    """Convert a scalar to a finite float, or represent missing values as None."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _report_levels(series: Sequence[pd.Series]) -> List[Tuple[Any, str]]:
+    """Return observed categories once, retaining a separate missing level."""
+    non_missing = pd.concat(series, ignore_index=True).dropna()
+    levels = [(level, str(level)) for level in pd.unique(non_missing)]
+    if any(values.isna().any() for values in series):
+        levels.append((None, "[missing]"))
+    return levels
+
+
+def _level_count(values: pd.Series, level: Any) -> int:
+    """Count a reported category level, including the explicit missing level."""
+    if level is None:
+        return int(values.isna().sum())
+    return int((values == level).sum())
 
 
 # =================================================================================== demonstration

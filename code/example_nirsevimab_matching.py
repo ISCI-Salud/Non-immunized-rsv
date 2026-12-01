@@ -19,7 +19,9 @@ from nirsevimab_matching import (
     balance_table,
     match_cases_to_controls,
     matching_input_guide,
+    matching_report,
     prepare_matching_frames,
+    save_matching_report,
     simulate_cohort,
 )
 
@@ -129,6 +131,7 @@ def main() -> None:
     result = match_cases_to_controls(cases, controls, spec, id_col="child_id")
     variables = [*spec.distance_vars, *spec.exact_vars]
     balance = balance_table(cases, controls, result, variables)
+    report = matching_report(cases, controls, result, PAPER_VARIABLES)
     checks = matching_checks(result)
 
     cohort.to_csv(args.output / "simulated_cohort.csv", index=False)
@@ -137,6 +140,7 @@ def main() -> None:
     balance.to_csv(args.output / "balance.csv", index=False)
     matching_input_guide(PAPER_VARIABLES).to_csv(args.output / "input_schema.csv", index=False)
     plot_balance(balance, args.output / "balance_before_after.png")
+    save_matching_report(report, args.output)
 
     with (args.output / "matching_summary.json").open("w", encoding="utf-8") as file:
         json.dump(
@@ -161,6 +165,7 @@ def main() -> None:
                     "unmatched_cases": len(result.unmatched_cases),
                 },
                 "integrity_checks": checks,
+                "report_overview": report.overview,
             },
             file,
             indent=2,
@@ -172,6 +177,7 @@ def main() -> None:
         print(f"  {name}: {value}")
     print("\nAbsolute standardised mean differences")
     print(balance.round(4).to_string(index=False))
+    print(f"\n{report.summary()}")
     print(
         "\nThis demonstration creates a matched cohort and balance diagnostics. "
         "It does not estimate effectiveness or fit the stratified Cox model."

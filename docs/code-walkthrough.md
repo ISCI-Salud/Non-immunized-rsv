@@ -73,9 +73,11 @@ choosing the date that produces the preferred effect.
 
 code/nirsevimab_matching.py implements the individual-level matching
 component. Its critical functions are _validate_inputs,
-_standardised_distance_matrices, _select_controls, and balance_table.
+_standardised_distance_matrices, _select_controls, and matching_report.
 PAPER_SPEC records the published 1:4 design and sorts cases by ascending
 identifier before greedy matching. code/example_nirsevimab_matching.py runs a
-simulated cohort, exports the matched sets and balance diagnostics, and checks
-the fixed ratio, exact strata, and non-reuse of controls. See
-docs/matching-method.md for the design and limitations.
+simulated cohort, exports the matched sets and matching report, and checks the
+fixed ratio, exact strata, and non-reuse of controls. matching_report records
+retention, reasons for unsuccessful matches, within-set distances, and
+before/after covariate variation. See docs/matching-method.md for the design
+and limitations.

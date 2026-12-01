@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,7 +17,9 @@ from nirsevimab_matching import (
     balance_table,
     match_cases_to_controls,
     matching_input_guide,
+    matching_report,
     prepare_matching_frames,
+    save_matching_report,
     simulate_cohort,
 )
 
@@ -47,6 +50,76 @@ def test_paper_spec_matches_fixed_ratio_without_reused_controls_and_improves_bal
     assert gestational_age["abs_smd_after"] < gestational_age["abs_smd_before"]
     exact = balance[balance["variable"].isin(PAPER_SPEC.exact_vars)]
     assert (exact["abs_smd_after"] == 0).all()
+
+
+def test_matching_report_describes_retention_distances_and_variable_change(tmp_path):
+    cohort = simulate_cohort(n=2_000, seed=2027)
+    cases = cohort.loc[cohort["immunised"] == 0]
+    controls = cohort.loc[cohort["immunised"] == 1]
+    result = match_cases_to_controls(cases, controls, PAPER_SPEC, id_col="child_id")
+
+    report = matching_report(cases, controls, result, PAPER_VARIABLES)
+    gestational_age = report.variable_summary.loc[
+        report.variable_summary["variable"] == "gestational_age_weeks"
+    ].iloc[0]
+    sex = report.category_distribution.loc[
+        report.category_distribution["variable"] == "sex"
+    ]
+
+    assert report.overview["matched_cases"] == result.n_sets
+    assert report.overview["unmatched_cases"] == len(result.unmatched_cases)
+    assert report.overview["reused_control_rows"] == 0
+    assert report.overview["max_distance"] <= PAPER_SPEC.caliper
+    assert gestational_age["case_mean_before"] != gestational_age["control_mean_before"]
+    assert len(report.set_distances) == result.n_sets
+    assert (report.set_distances["n_controls"] == PAPER_SPEC.n_controls).all()
+    assert (sex["absolute_proportion_difference_after"] == 0).all()
+    assert report.unmatched_reasons["n_cases"].sum() == len(result.unmatched_cases)
+
+    save_matching_report(report, tmp_path)
+    payload = json.loads((tmp_path / "matching_report.json").read_text(encoding="utf-8"))
+    assert payload["overview"]["matched_cases"] == result.n_sets
+    for name in (
+        "matching_report.txt",
+        "matching_unmatched_reasons.csv",
+        "matching_variable_summary.csv",
+        "matching_category_distribution.csv",
+        "matching_set_distances.csv",
+    ):
+        assert (tmp_path / name).exists()
+
+
+def test_matching_report_handles_a_design_with_no_matched_sets(tmp_path):
+    variables = (
+        VariableSpec("id", role="identifier", kind="category"),
+        VariableSpec("score", role="distance", kind="real"),
+        VariableSpec("stratum", role="exact", kind="category"),
+    )
+    cases = pd.DataFrame({"id": ["case"], "score": [0.0], "stratum": ["A"]})
+    controls = pd.DataFrame({"id": ["control"], "score": [0.0], "stratum": ["B"]})
+    result = match_cases_to_controls(
+        cases,
+        controls,
+        MatchingSpec(distance_vars=("score",), exact_vars=("stratum",)),
+        id_col="id",
+    )
+
+    report = matching_report(cases, controls, result, variables)
+    save_matching_report(report, tmp_path)
+
+    assert report.overview["matched_cases"] == 0
+    assert report.overview["median_distance"] is None
+    assert report.set_distances.empty
+    assert report.unmatched_reasons.to_dict("records") == [
+        {
+            "reason": "no control in the exact-matching stratum",
+            "n_cases": 1,
+            "percent_of_input_cases": 1.0,
+        }
+    ]
+    assert json.loads((tmp_path / "matching_report.json").read_text(encoding="utf-8"))[
+        "overview"
+    ]["max_abs_smd_after"] is None
 
 
 def test_paper_spec_sorts_cases_by_identifier_before_greedy_matching():

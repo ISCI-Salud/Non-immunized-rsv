@@ -35,9 +35,11 @@ Run the test suite with:
     python3 code/example_nirsevimab_matching.py --output results/nirsevimab_matching_example
 
 This produces a simulated matched cohort, the unmatched cases, a covariate
-balance table and plot, and machine-readable integrity checks. It demonstrates
-cohort construction and balance only; it does not fit the study's stratified
-Cox effectiveness model.
+balance table and plot, and a matching report. The report records retention,
+reasons for failed matches, pairwise distance summaries, and before/after
+variation for every matching variable. It demonstrates cohort construction
+and balance only; it does not fit the study's stratified Cox effectiveness
+model.
 
 ## How weights are calibrated
 
