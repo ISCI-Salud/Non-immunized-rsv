@@ -1,12 +1,14 @@
-# A 30-minute orientation to the project
+# A 30-40 minute orientation to the project
 
 This guide is for a reader who wants to understand the project well enough to
 review the model, reproduce the demonstration, and identify the decisions that
 would matter in an analysis with authorised data.
 
-It covers the population-level synthetic-control component. The separate
-[matching-method guide](matching-method.md) covers the individual-level
-matched-cohort component used before the effectiveness outcome model.
+It covers the population-level synthetic-control component. For the
+individual-level matched-cohort component, use the separate
+[matching-method guide](matching-method.md) after this route. It explains the
+exact variables, numeric distance variables, caliper, and matching report
+used before the effectiveness outcome model.
 
 ## What this project does
 
@@ -27,7 +29,7 @@ Negative values therefore indicate a reduction relative to the
 counterfactual. The example is a computational check, not a reproduction of
 the confidential study estimates.
 
-## The 30-minute route
+## The 30-40 minute route
 
 ### Minutes 0-5: run the demonstration
 
