@@ -4,6 +4,10 @@ This guide is for a reader who wants to understand the project well enough to
 review the model, reproduce the demonstration, and identify the decisions that
 would matter in an analysis with authorised data.
 
+It covers the population-level synthetic-control component. The separate
+[matching-method guide](matching-method.md) covers the individual-level
+matched-cohort component used before the effectiveness outcome model.
+
 ## What this project does
 
 The project estimates a counterfactual for one treated unit from a weighted

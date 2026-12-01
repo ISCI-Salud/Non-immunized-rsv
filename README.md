@@ -1,17 +1,14 @@
-# Synthetic control for the non-immunized RSV study
+# Reproducible methods for the non-immunized RSV study
 
-This repository contains the synthetic-control code used for the
-non-immunized RSV study. It can be run with simulated data, for which the
-estimated effect can be compared with a known value. Study records are
-confidential; the example uses observations generated from scratch.
+This repository contains two methodological components used for the
+non-immunized RSV study. Its public demonstrations run on data generated from
+scratch; no study records or derived study data are included.
 
-The demonstration builds four donor series and one treated series. It lowers
-the treated outcome by 2.5 units after the intervention. In the default run,
-the model estimates a reduction close to 2.5 units. The output includes a
-plot of the observed and synthetic series, donor weights, fit diagnostics, and
-the model settings.
+1. Synthetic control estimates a population-level counterfactual time series.
+2. Exact plus nearest-neighbour matching constructs the individual-level
+   1:4 cohort used before the effectiveness outcome model.
 
-## Run the demonstration
+## Run the synthetic-control demonstration
 
 The code was tested with Python 3.12.7.
 
@@ -32,6 +29,15 @@ The output directory contains:
 Run the test suite with:
 
     python3 -m pytest
+
+## Run the matching demonstration
+
+    python3 code/example_nirsevimab_matching.py --output results/nirsevimab_matching_example
+
+This produces a simulated matched cohort, the unmatched cases, a covariate
+balance table and plot, and machine-readable integrity checks. It demonstrates
+cohort construction and balance only; it does not fit the study's stratified
+Cox effectiveness model.
 
 ## How weights are calibrated
 
@@ -62,7 +68,8 @@ explains the files created by a run and the treatment-date sensitivity
 analysis. The [methods notes](docs/methods.md) give the estimating equations,
 calibration diagnostics, and design assumptions. The
 [code walkthrough](docs/code-walkthrough.md) maps those steps to the
-implementation.
+implementation. The [matching notes](docs/matching-method.md) document the
+matched-cohort algorithm and its limits.
 
 ## Data and licence
 

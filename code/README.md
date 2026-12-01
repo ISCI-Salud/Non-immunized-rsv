@@ -1,12 +1,15 @@
 # Code guide
 
-Start with example_ascm.py to see how the data, model, and outputs fit
-together. The directory contains four files:
+Start with example_ascm.py to see the population-level synthetic-control
+workflow, or example_nirsevimab_matching.py for the individual matched-cohort
+workflow. The directory contains six main files:
 
     ascm_reusable.py    Estimation and export functions
     synthetic_data.py   Construction of the simulated demonstration panel
     example_ascm.py     A complete analysis that calls the two modules
     treatment_start_sensitivity.py  Refit across assumed treatment dates
+    nirsevimab_matching.py  Exact and nearest-neighbour 1:k matching
+    example_nirsevimab_matching.py  Simulated matching cohort and balance diagnostics
 
 ## Main interface
 

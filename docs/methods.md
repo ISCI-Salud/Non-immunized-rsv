@@ -2,15 +2,23 @@
 
 ## Purpose
 
-This repository makes the computational approach inspectable without exposing
-the confidential records used in the study. It provides an implementation of
-synthetic control and a constrained augmented extension, together with a
-simulated example for which the data-generating mechanism and the
-post-intervention effect are known.
+This repository makes two computational components of the study inspectable
+without exposing confidential records: population-level synthetic control and
+individual-level matched-cohort construction. It provides a constrained
+augmented synthetic-control implementation and simulated examples for both
+components.
 
 The simulated analysis is deliberately illustrative. It should not be read as
 a reconstruction of the study dataset or as evidence that the empirical
 results would be recovered from any other donor pool.
+
+## Matched-cohort component
+
+The individual-effectiveness workflow constructs fixed 1:4 matched sets with
+exact strata and nearest-neighbour distance matching. It is documented in
+[matching-method.md](matching-method.md). That component creates the cohort
+and evaluates covariate balance; it does not include the stratified Cox model
+used for the study outcome analysis.
 
 ## Data structure and estimand
 

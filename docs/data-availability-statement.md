@@ -1,9 +1,9 @@
 # Draft data and code availability statement
 
 The analytical implementation of the constrained augmented synthetic-control
-method, together with a fully simulated example and reproducibility checks, is
-available at [repository URL; insert archived release and DOI before
-publication].
+method and the fixed-ratio matched-cohort construction, together with fully
+simulated examples and reproducibility checks, is available at [repository
+URL; insert archived release and DOI before publication].
 
 The study data cannot be shared publicly because they contain confidential
 health and administrative records governed by data-protection regulations.
