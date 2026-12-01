@@ -105,7 +105,7 @@ import logging
 import math
 import sys
 from dataclasses import dataclass, replace
-from typing import Dict, Hashable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Hashable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -115,8 +115,12 @@ from sklearn.preprocessing import StandardScaler
 __all__ = [
     "MatchingSpec",
     "MatchingResult",
+    "VariableSpec",
     "PAPER_SPEC",
+    "PAPER_VARIABLES",
     "match_cases_to_controls",
+    "prepare_matching_frames",
+    "matching_input_guide",
     "standardised_mean_difference",
     "balance_table",
     "simulate_cohort",
@@ -131,6 +135,63 @@ REASON_EMPTY_STRATUM = "no control in the exact-matching stratum"
 REASON_TOO_FEW = "fewer than k available controls within the caliper"
 
 ROLE_CASE, ROLE_CONTROL = "case", "control"
+
+
+# ====================================================================================== input schema
+@dataclass(frozen=True)
+class VariableSpec:
+    """Contract for one matching input column.
+
+    Parameters
+    ----------
+    name:
+        Column name in both case and control tables.
+    role:
+        "identifier", "group", "distance", or "exact". One identifier is
+        required; the group separates cases from controls; distance variables
+        define nearest-neighbour distance; exact variables define matching
+        strata.
+    kind:
+        "integer", "real", or "category". Numeric strings are converted for
+        integer and real fields. Category labels are not normalised: they must
+        match the supplied categories exactly.
+    categories:
+        Optional permitted category labels. Omit to accept any non-missing
+        label while retaining exact-match semantics.
+    minimum, maximum:
+        Inclusive limits for integer and real fields.
+    allow_missing:
+        Missing values are allowed only for exact variables. Such a case will
+        be recorded as unmatched; a control with a missing exact value cannot
+        enter an exact-matching stratum.
+    description:
+        Human-readable guidance included by matching_input_guide.
+    """
+
+    name: str
+    role: str
+    kind: str
+    categories: Optional[Tuple[Any, ...]] = None
+    minimum: Optional[float] = None
+    maximum: Optional[float] = None
+    allow_missing: bool = False
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        if self.role not in {"identifier", "group", "distance", "exact"}:
+            raise ValueError("Variable role must be 'identifier', 'group', 'distance', or 'exact'.")
+        if self.kind not in {"integer", "real", "category"}:
+            raise ValueError("Variable kind must be 'integer', 'real', or 'category'.")
+        if self.role == "distance" and self.kind == "category":
+            raise ValueError("Distance variables must be integer or real.")
+        if self.allow_missing and self.role != "exact":
+            raise ValueError("Only exact-matching variables may allow missing values.")
+        if self.categories is not None:
+            object.__setattr__(self, "categories", tuple(self.categories))
+            if self.kind != "category":
+                raise ValueError("Permitted categories can be specified only for category variables.")
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise ValueError("minimum must not exceed maximum.")
 
 
 # =================================================================================== specification
@@ -196,6 +257,83 @@ class MatchingSpec:
     def ratio(self) -> str:
         """Matching ratio as text, e.g. ``'1:4'``."""
         return f"1:{self.n_controls}"
+
+
+PAPER_VARIABLES: Tuple[VariableSpec, ...] = (
+    VariableSpec(
+        "child_id",
+        role="identifier",
+        kind="category",
+        description="Unique pseudonymised child identifier; one non-missing value per child.",
+    ),
+    VariableSpec(
+        "immunised",
+        role="group",
+        kind="integer",
+        minimum=0,
+        maximum=1,
+        description="Campaign group: 0 for a non-immunised case and 1 for an immunised control.",
+    ),
+    VariableSpec(
+        "gestational_age_weeks",
+        role="distance",
+        kind="integer",
+        minimum=24,
+        maximum=42,
+        description="Completed gestational weeks at birth.",
+    ),
+    VariableSpec(
+        "iso_week_of_birth",
+        role="distance",
+        kind="integer",
+        minimum=1,
+        maximum=53,
+        description="ISO 8601 calendar week of the date of birth.",
+    ),
+    VariableSpec(
+        "sex",
+        role="exact",
+        kind="category",
+        categories=("female", "male"),
+        description="Birth sex recorded as the exact lowercase label female or male.",
+    ),
+    VariableSpec(
+        "region",
+        role="exact",
+        kind="category",
+        description="Stable region label; encode missing residence as UNKNOWN before matching.",
+    ),
+    VariableSpec(
+        "birth_month",
+        role="exact",
+        kind="integer",
+        minimum=1,
+        maximum=12,
+        description="Calendar month of birth, from 1 to 12.",
+    ),
+    VariableSpec(
+        "birth_year",
+        role="exact",
+        kind="integer",
+        description="Four-digit calendar year of birth.",
+    ),
+    VariableSpec(
+        "maternal_education_3cat",
+        role="exact",
+        kind="category",
+        categories=("G1", "G2", "G3"),
+        description="Derived three-level maternal education category.",
+    ),
+    VariableSpec(
+        "rural_municipality",
+        role="exact",
+        kind="integer",
+        minimum=0,
+        maximum=1,
+        description="Municipality rurality indicator: 0 or 1.",
+    ),
+)
+"""Input contract for the variables used by PAPER_SPEC."""
 
 
 PAPER_SPEC = MatchingSpec(
@@ -384,6 +522,124 @@ def _select_controls(
 
 
 # ========================================================================================= helpers
+def matching_input_guide(variables: Sequence[VariableSpec]) -> pd.DataFrame:
+    """Return a table describing accepted matching-input values."""
+    _validate_variable_specs(variables)
+    rows = []
+    for variable in variables:
+        if variable.kind == "integer":
+            input_format = "Whole number, for example 38"
+        elif variable.kind == "real":
+            input_format = "Finite decimal using a dot, for example 38.5"
+        else:
+            input_format = "Exact category label; labels are case-sensitive"
+        bounds = []
+        if variable.minimum is not None:
+            bounds.append(f">= {variable.minimum:g}")
+        if variable.maximum is not None:
+            bounds.append(f"<= {variable.maximum:g}")
+        rows.append(
+            {
+                "column": variable.name,
+                "role": variable.role,
+                "type": variable.kind,
+                "input_format": input_format,
+                "allowed_values": ", ".join(map(str, variable.categories))
+                if variable.categories is not None
+                else "",
+                "range": " and ".join(bounds),
+                "missing_allowed": variable.allow_missing,
+                "description": variable.description,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def prepare_matching_frames(
+    cases: pd.DataFrame,
+    controls: pd.DataFrame,
+    variables: Sequence[VariableSpec],
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Validate and type cases and controls according to declared variables.
+
+    Integer and real fields may arrive from a CSV as numeric strings and are
+    converted after validation. Categories are retained verbatim because even
+    a small spelling or case difference changes exact-matching strata.
+    """
+    _validate_variable_specs(variables)
+    return (
+        _prepare_matching_frame(cases, variables, "cases"),
+        _prepare_matching_frame(controls, variables, "controls"),
+    )
+
+
+def _validate_variable_specs(variables: Sequence[VariableSpec]) -> None:
+    names = [variable.name for variable in variables]
+    if not variables:
+        raise ValueError("Provide at least one VariableSpec.")
+    if len(names) != len(set(names)):
+        raise ValueError("Variable names must be unique.")
+    identifier_count = sum(variable.role == "identifier" for variable in variables)
+    if identifier_count != 1:
+        raise ValueError("Provide exactly one identifier VariableSpec.")
+
+
+def _prepare_matching_frame(
+    frame: pd.DataFrame,
+    variables: Sequence[VariableSpec],
+    frame_name: str,
+) -> pd.DataFrame:
+    missing_columns = [variable.name for variable in variables if variable.name not in frame.columns]
+    if missing_columns:
+        raise KeyError(f"Columns missing from {frame_name}: {missing_columns}")
+    prepared = frame.copy()
+    for variable in variables:
+        values = prepared[variable.name]
+        if not variable.allow_missing and values.isna().any():
+            raise ValueError(f"'{variable.name}' has missing values in {frame_name}.")
+        if variable.kind == "category":
+            if variable.categories is not None:
+                invalid = values.notna() & ~values.isin(variable.categories)
+                if invalid.any():
+                    examples = values[invalid].head(3).tolist()
+                    raise ValueError(
+                        f"'{variable.name}' has unsupported categories in {frame_name}: {examples}."
+                    )
+            continue
+
+        numeric = pd.to_numeric(values, errors="coerce")
+        invalid_format = values.notna() & numeric.isna()
+        if invalid_format.any():
+            examples = values[invalid_format].head(3).tolist()
+            raise ValueError(
+                f"'{variable.name}' must contain {variable.kind} values in {frame_name}; "
+                f"examples of invalid input: {examples}."
+            )
+        finite = numeric.notna() & np.isfinite(numeric.to_numpy(dtype=float, na_value=np.nan))
+        if values.notna().any() and not finite[values.notna()].all():
+            raise ValueError(f"'{variable.name}' has non-finite values in {frame_name}.")
+        if variable.kind == "integer":
+            non_integer = numeric.notna() & ~np.isclose(
+                numeric.to_numpy(dtype=float, na_value=np.nan),
+                np.round(numeric.to_numpy(dtype=float, na_value=np.nan)),
+            )
+            if non_integer.any():
+                examples = values[non_integer].head(3).tolist()
+                raise ValueError(
+                    f"'{variable.name}' must contain whole numbers in {frame_name}; "
+                    f"examples of invalid input: {examples}."
+                )
+        if variable.minimum is not None and (numeric.dropna() < variable.minimum).any():
+            raise ValueError(f"'{variable.name}' contains values below {variable.minimum:g} in {frame_name}.")
+        if variable.maximum is not None and (numeric.dropna() > variable.maximum).any():
+            raise ValueError(f"'{variable.name}' contains values above {variable.maximum:g} in {frame_name}.")
+        if variable.kind == "integer":
+            prepared[variable.name] = numeric.astype("Int64")
+        else:
+            prepared[variable.name] = numeric.astype(float)
+    return prepared
+
+
 def _validate_inputs(cases: pd.DataFrame, controls: pd.DataFrame, spec: MatchingSpec, id_col: str) -> None:
     """Fail early, with a clear message, on inputs that would make the matching ill-defined."""
     required = [id_col, *spec.distance_vars, *spec.exact_vars]
@@ -594,7 +850,10 @@ def _run_match(args: argparse.Namespace) -> None:
     is_case = data[args.group_col].astype(str) == str(args.case_value)
     if not is_case.any() or is_case.all():
         raise SystemExit(f"--case-value {args.case_value!r} must select some, but not all, rows.")
-    result = match_cases_to_controls(data[is_case], data[~is_case], spec, id_col=args.id_col)
+    cases, controls = data[is_case], data[~is_case]
+    if args.paper_spec:
+        cases, controls = prepare_matching_frames(cases, controls, PAPER_VARIABLES)
+    result = match_cases_to_controls(cases, controls, spec, id_col=args.id_col)
     result.matched.to_csv(args.output, index=False)
     if args.unmatched_output:
         result.unmatched_cases.to_csv(args.unmatched_output, index=False)

@@ -2,16 +2,21 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+import pandas.testing as pdt
 import pytest
 
 import nirsevimab_matching as matching_module
 from example_nirsevimab_matching import matching_checks
 from nirsevimab_matching import (
     PAPER_SPEC,
+    PAPER_VARIABLES,
     MatchingSpec,
+    VariableSpec,
     _build_parser,
     balance_table,
     match_cases_to_controls,
+    matching_input_guide,
+    prepare_matching_frames,
     simulate_cohort,
 )
 
@@ -105,6 +110,96 @@ def test_paper_spec_command_applies_a_tie_breaking_seed_override(tmp_path, monke
         )
 
     monkeypatch.setattr(matching_module, "match_cases_to_controls", fake_match)
+    monkeypatch.setattr(
+        matching_module,
+        "prepare_matching_frames",
+        lambda cases, controls, variables: (cases, controls),
+    )
     matching_module._run_match(args)
 
     assert captured["seed"] == 99
+
+
+def test_paper_input_schema_coerces_valid_numeric_csv_values():
+    cohort = simulate_cohort(n=500, seed=7)
+    cases = cohort.loc[cohort["immunised"] == 0].copy()
+    controls = cohort.loc[cohort["immunised"] == 1].copy()
+    for column in ("gestational_age_weeks", "iso_week_of_birth", "birth_month", "birth_year"):
+        cases[column] = cases[column].astype(str)
+        controls[column] = controls[column].astype(str)
+
+    prepared_cases, prepared_controls = prepare_matching_frames(
+        cases, controls, PAPER_VARIABLES
+    )
+
+    assert pd.api.types.is_integer_dtype(prepared_cases["gestational_age_weeks"])
+    assert pd.api.types.is_integer_dtype(prepared_controls["birth_year"])
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "message"),
+    [
+        ("gestational_age_weeks", "37.5", "whole numbers"),
+        ("gestational_age_weeks", np.inf, "non-finite"),
+        ("sex", "Female", "unsupported categories"),
+        ("rural_municipality", "1.5", "whole numbers"),
+        ("region", None, "missing values"),
+    ],
+)
+def test_paper_input_schema_rejects_invalid_edge_values(column, value, message):
+    cohort = simulate_cohort(n=500, seed=8)
+    cases = cohort.loc[cohort["immunised"] == 0].copy()
+    controls = cohort.loc[cohort["immunised"] == 1].copy()
+    cases[column] = cases[column].astype(object)
+    cases.loc[cases.index[0], column] = value
+
+    with pytest.raises(ValueError, match=message):
+        prepare_matching_frames(cases, controls, PAPER_VARIABLES)
+
+
+def test_input_schema_table_describes_expected_values():
+    guide = matching_input_guide(PAPER_VARIABLES)
+    sex = guide.loc[guide["column"] == "sex"].iloc[0]
+    gestational_age = guide.loc[guide["column"] == "gestational_age_weeks"].iloc[0]
+
+    assert sex["allowed_values"] == "female, male"
+    assert gestational_age["type"] == "integer"
+    assert gestational_age["range"] == ">= 24 and <= 42"
+
+
+def test_edge_scenarios_handle_missing_exact_values_and_seeded_ties():
+    variables = (
+        VariableSpec("id", role="identifier", kind="category"),
+        VariableSpec("score", role="distance", kind="real"),
+        VariableSpec("stratum", role="exact", kind="category", allow_missing=True),
+    )
+    cases = pd.DataFrame(
+        {
+            "id": ["missing_exact", "tied_case"],
+            "score": [0.0, 0.0],
+            "stratum": [None, "A"],
+        }
+    )
+    controls = pd.DataFrame(
+        {
+            "id": [f"control_{index}" for index in range(5)],
+            "score": [0.0] * 5,
+            "stratum": ["A"] * 5,
+        }
+    )
+    cases, controls = prepare_matching_frames(cases, controls, variables)
+    spec = MatchingSpec(
+        distance_vars=("score",),
+        exact_vars=("stratum",),
+        n_controls=4,
+        seed=17,
+    )
+
+    first = match_cases_to_controls(cases, controls, spec, id_col="id")
+    second = match_cases_to_controls(cases, controls, spec, id_col="id")
+
+    assert first.unmatched_cases.to_dict("records") == [
+        {"id": "missing_exact", "reason": "missing value in an exact-matching variable"}
+    ]
+    pdt.assert_frame_equal(first.matched, second.matched)
+    assert len(first.matched) == 5

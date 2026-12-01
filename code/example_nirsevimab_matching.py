@@ -13,10 +13,13 @@ import pandas as pd
 
 from nirsevimab_matching import (
     PAPER_SPEC,
+    PAPER_VARIABLES,
     ROLE_CASE,
     ROLE_CONTROL,
     balance_table,
     match_cases_to_controls,
+    matching_input_guide,
+    prepare_matching_frames,
     simulate_cohort,
 )
 
@@ -121,6 +124,7 @@ def main() -> None:
     cohort = simulate_cohort(n=args.n)
     cases = cohort.loc[cohort["immunised"] == 0].copy()
     controls = cohort.loc[cohort["immunised"] == 1].copy()
+    cases, controls = prepare_matching_frames(cases, controls, PAPER_VARIABLES)
     spec = replace(PAPER_SPEC, seed=args.seed)
     result = match_cases_to_controls(cases, controls, spec, id_col="child_id")
     variables = [*spec.distance_vars, *spec.exact_vars]
@@ -131,6 +135,7 @@ def main() -> None:
     result.matched.to_csv(args.output / "matched_cohort.csv", index=False)
     result.unmatched_cases.to_csv(args.output / "unmatched_cases.csv", index=False)
     balance.to_csv(args.output / "balance.csv", index=False)
+    matching_input_guide(PAPER_VARIABLES).to_csv(args.output / "input_schema.csv", index=False)
     plot_balance(balance, args.output / "balance_before_after.png")
 
     with (args.output / "matching_summary.json").open("w", encoding="utf-8") as file:

@@ -56,6 +56,7 @@ writes:
     unmatched_cases.csv        Cases not retained and their matching reason
     balance.csv                Absolute standardised mean differences before and after
     balance_before_after.png   Visual balance diagnostic
+    input_schema.csv           Accepted type, range, and category values for every field
     matching_summary.json      Design, counts, and integrity checks
 
 The JSON records whether every set has the fixed 1:4 ratio, whether any
@@ -81,3 +82,46 @@ order, and treatment of missing values should be determined before outcomes
 are examined. A narrow caliper or strict exact strata can improve similarity
 but leave more cases unmatched. The unmatched_cases.csv output should therefore
 be reported and compared with matched cases in a complete analysis.
+
+## Input contract and value formats
+
+PAPER_VARIABLES is the machine-readable input contract. Pass it to
+prepare_matching_frames before matching; the function returns cleaned case and
+control frames or stops with a column-specific error. matching_input_guide
+returns the same contract as a table and the public demonstration writes it to
+input_schema.csv.
+
+For the published cohort CSV, immunised is the group field: enter 0 for
+non-immunised cases and 1 for immunised controls. The command-line interface
+splits this column before matching.
+
+Integer fields may be supplied as whole numbers or numeric CSV strings, such
+as 38 for gestational_age_weeks. Real fields may use finite decimal values
+with a dot, such as 38.5. Category labels are not normalised: female, Female,
+and female with trailing space are different values. For the published schema,
+sex must be female or male, maternal_education_3cat must be G1, G2, or G3,
+and rural_municipality must be 0 or 1. Region labels must use one consistent
+coding system; missing residence must be recoded to UNKNOWN before matching.
+
+A custom design can declare its own fields in one place:
+
+    variables = (
+        VariableSpec("child_id", role="identifier", kind="category"),
+        VariableSpec("exposure", role="group", kind="integer", minimum=0, maximum=1),
+        VariableSpec("age", role="distance", kind="real", minimum=0),
+        VariableSpec("region", role="exact", kind="category"),
+    )
+    cases, controls = prepare_matching_frames(cases, controls, variables)
+
+## Edge-case simulations
+
+The matching test module uses small synthetic cohorts to exercise cases that
+are easy to miss in a large production dataset. Run it with:
+
+    python3 -m pytest tests/test_nirsevimab_matching.py
+
+The scenarios cover numeric CSV strings that can be safely converted, decimal
+values supplied for integer fields, non-finite values, unsupported category
+labels, missing exact-match values, an insufficient exact stratum, and seeded
+ties. They also verify the fixed 1:4 ratio, exact matching, no control reuse,
+and balance improvement in the simulated cohort.
